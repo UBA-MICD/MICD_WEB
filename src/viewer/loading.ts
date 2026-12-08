@@ -31,6 +31,7 @@ import { fetchPrediction } from "./prediction-api.js";
 import { notifyPredictionLoaded, clearMLView } from "./ml-view.js";
 import { getViewportManager } from "./viewport-registry.js";
 import { view3DViewer, buildVolumeFromCache } from "./view-3d.js";
+import { ensureSpatialSliceOrder } from "./slice-order.js";
 import { mprEngine } from "./mpr-engine.js";
 import { itemCount } from "./state.js";
 import { loadFromLocalStorage } from "./measurements/annotation-state.js";
@@ -43,9 +44,17 @@ export async function loadVolumeIntoEngines(): Promise<boolean> {
   const count = itemCount();
   if (count <= 1) return false;
   try {
+    const manager = getViewportManager();
+    // Spatial order first, so the axial stack and the volume share indices.
+    const reordered = await ensureSpatialSliceOrder(
+      manager?.getAllViewports() ?? [],
+    );
+    if (reordered) {
+      for (const vp of manager?.getAllViewports() ?? []) vp.render();
+      updateSeriesNav();
+    }
     const vol = await buildVolumeFromCache();
     if (vol) {
-      const manager = getViewportManager();
       if (manager) {
         manager.setVolume(vol);
       } else {

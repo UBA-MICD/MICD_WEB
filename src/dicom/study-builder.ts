@@ -144,6 +144,42 @@ export function sortSlices<
 }
 
 /**
+ * Spatial order of an already-parsed stack, as a permutation: `order[k]` is the
+ * input index of the slice that belongs at position k. Uses the same
+ * hierarchy as {@link sortSlices} (IPP · N, then InstanceNumber, then input
+ * order), projecting every slice onto ONE reference normal — the first valid
+ * ImageOrientationPatient — so a stack is ordered consistently along a single
+ * axis. Never trusts arrival order: a server may list slices in upload order.
+ */
+export function spatialSliceOrder(
+  slices: readonly Pick<ParsedDicom, "metadata">[],
+): number[] {
+  const refIop = slices.find(
+    (s) => (s.metadata.imageOrientationPatient?.length ?? 0) >= 6,
+  )?.metadata.imageOrientationPatient;
+
+  const keyed = slices.map((s, i) => {
+    const inst = parseInt(s.metadata.instanceNumber, 10);
+    return {
+      // Zero-padded so the filename tiebreak keeps the input order.
+      name: String(i).padStart(10, "0"),
+      index: i,
+      projectedDistance: calculateSpatialDistance(
+        s.metadata.imagePositionPatient,
+        refIop,
+      ),
+      instanceNumber: Number.isNaN(inst) ? null : inst,
+    };
+  });
+  return sortSlices(keyed).map((k) => k.index);
+}
+
+/** True when `order` is the identity permutation (nothing to reorder). */
+export function isIdentityOrder(order: readonly number[]): boolean {
+  return order.every((v, i) => v === i);
+}
+
+/**
  * StudyBuilder — Ingests heterogeneous DICOM inputs and constructs
  * a canonically sorted, series-grouped study model.
  */

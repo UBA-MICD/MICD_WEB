@@ -98,6 +98,22 @@ export class DicomCache {
     }
   }
 
+  /**
+   * Re-key the cache after the slice list was permuted: the entry that lived at
+   * `order[k]` moves to index k. Refused (returns false, cache untouched) while
+   * a fetch is in flight, since it would land under its stale index.
+   */
+  public reorder(order: readonly number[]): boolean {
+    if (this.pending.size > 0) return false;
+    const next = new Map<number, ParsedDicom>();
+    order.forEach((oldIndex, newIndex) => {
+      const parsed = this.cache.get(oldIndex);
+      if (parsed) next.set(newIndex, parsed);
+    });
+    this.cache = next;
+    return true;
+  }
+
   /** Returns all cached ParsedDicom objects ordered by index. */
   public getAllCachedOrdered(): Array<{ index: number; parsed: ParsedDicom }> {
     const items: Array<{ index: number; parsed: ParsedDicom }> = [];

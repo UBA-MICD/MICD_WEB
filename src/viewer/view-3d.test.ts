@@ -792,3 +792,68 @@ test("View3DViewer strictly binds texture cache to native WebGL context and inva
   assert.equal((viewer as any).textureContextId, null);
   assert.equal((viewer as any).isUploadingTexture, false);
 });
+
+// ── buildVolume: spatial order whatever the arrival order ────────────────────
+
+function volumeSlice(
+  ipp: [number, number, number],
+  iop: number[],
+  fill: number,
+): any {
+  return {
+    pixelData: new Uint16Array(4).fill(fill),
+    metadata: {
+      rows: 2,
+      columns: 2,
+      instanceNumber: "",
+      imagePositionPatient: ipp,
+      imageOrientationPatient: iop,
+      pixelSpacing: [0.9, 0.9],
+      sliceThickness: 5, // deliberately wrong: spacing must come from IPP
+      rescaleSlope: 1,
+      rescaleIntercept: 0,
+      windowCenter: 40,
+      windowWidth: 400,
+    },
+  };
+}
+
+test("View3DViewer.buildVolume stacks scrambled slices in spatial order", () => {
+  const viewer = new View3DViewer();
+  const axial = [1, 0, 0, 0, 1, 0];
+  // Arrival (upload) order z = 4, 0, 6, 2; each slice's pixels carry its z.
+  const vol = viewer.buildVolume(
+    [4, 0, 6, 2].map((z) => volumeSlice([0, 0, z], axial, z)),
+  );
+
+  const perSlice = Array.from({ length: vol.depth }, (_, k) => vol.data[k * 4]);
+  assert.deepEqual(perSlice, [0, 2, 4, 6]);
+  assert.equal(vol.sliceSpacing, 2);
+});
+
+test("View3DViewer.buildVolume measures spacing along the normal of a sagittal stack", () => {
+  const viewer = new View3DViewer();
+  const sagittal = [0, 1, 0, 0, 0, -1];
+  // Z is constant; slices are 1.5 mm apart along X.
+  const vol = viewer.buildVolume(
+    [3, 0, 1.5, 4.5].map((x) => volumeSlice([x, 0, 50], sagittal, x * 10)),
+  );
+
+  const perSlice = Array.from({ length: vol.depth }, (_, k) => vol.data[k * 4]);
+  const asc = [0, 15, 30, 45];
+  assert.ok(
+    JSON.stringify(perSlice) === JSON.stringify(asc) ||
+      JSON.stringify(perSlice) === JSON.stringify([...asc].reverse()),
+    `expected monotonic slices, got ${perSlice}`,
+  );
+  assert.equal(vol.sliceSpacing, 1.5);
+});
+
+test("View3DViewer.buildVolume does not reorder the caller's array", () => {
+  const viewer = new View3DViewer();
+  const axial = [1, 0, 0, 0, 1, 0];
+  const input = [4, 0, 2].map((z) => volumeSlice([0, 0, z], axial, z));
+  const before = [...input];
+  viewer.buildVolume(input);
+  assert.deepEqual(input, before);
+});

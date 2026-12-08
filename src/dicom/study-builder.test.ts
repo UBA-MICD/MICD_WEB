@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { StudyBuilder, buildStudy, sortSlices } from "./study-builder.js";
+import {
+  StudyBuilder,
+  buildStudy,
+  sortSlices,
+  spatialSliceOrder,
+  isIdentityOrder,
+} from "./study-builder.js";
 import type { DicomMetadata, ParsedDicom } from "./dicom-parser-util.js";
 
 function createMockParsed(
@@ -250,4 +256,77 @@ test("StudyBuilder handles unparseable inputs gracefully", async () => {
   // Corrupt item skipped, valid item preserved
   assert.equal(study.totalSlices, 1);
   assert.equal(study.series[0].slices[0].name, "valid.dcm");
+});
+
+// ── spatialSliceOrder: ordering an already-parsed stack (server path) ────────
+
+test("spatialSliceOrder sorts a scrambled axial stack by IPP · N", () => {
+  // Arrival order as a server lists it in upload order: z = 4, 0, 2, 6, 8.
+  const zs = [4, 0, 2, 6, 8];
+  const slices = zs.map((z) =>
+    createMockParsed({ ipp: [-150, -150, z], instanceNumber: "" }),
+  );
+  const order = spatialSliceOrder(slices);
+  assert.deepEqual(order, [1, 2, 0, 3, 4]);
+  assert.deepEqual(
+    order.map((i) => slices[i].metadata.imagePositionPatient![2]),
+    [0, 2, 4, 6, 8],
+  );
+});
+
+test("spatialSliceOrder orders a sagittal stack along X, where Z is constant", () => {
+  // Sagittal: rows along +Y, columns along -Z → normal is ±X. Every slice has
+  // the same Z, so a Z-only sort would leave them in arrival order.
+  const iop = [0, 1, 0, 0, 0, -1];
+  const xs = [10, -10, 0, 20, -20];
+  const slices = xs.map((x) =>
+    createMockParsed({ ipp: [x, -100, 50], iop, instanceNumber: "" }),
+  );
+  const sortedX = spatialSliceOrder(slices).map(
+    (i) => slices[i].metadata.imagePositionPatient![0],
+  );
+  const asc = [...xs].sort((a, b) => a - b);
+  const desc = [...asc].reverse();
+  assert.ok(
+    JSON.stringify(sortedX) === JSON.stringify(asc) ||
+      JSON.stringify(sortedX) === JSON.stringify(desc),
+    `expected monotonic X, got ${sortedX}`,
+  );
+});
+
+test("spatialSliceOrder falls back to InstanceNumber without positions", () => {
+  const slices = ["3", "1", "2"].map((n) =>
+    createMockParsed({ instanceNumber: n }),
+  );
+  for (const s of slices) {
+    delete (s.metadata as any).imagePositionPatient;
+  }
+  assert.deepEqual(spatialSliceOrder(slices), [1, 2, 0]);
+});
+
+test("spatialSliceOrder keeps arrival order when nothing distinguishes slices", () => {
+  const slices = [0, 1, 2].map(() => createMockParsed({ instanceNumber: "" }));
+  for (const s of slices) {
+    delete (s.metadata as any).imagePositionPatient;
+  }
+  assert.deepEqual(spatialSliceOrder(slices), [0, 1, 2]);
+});
+
+test("spatialSliceOrder uses one reference normal even if a slice lacks IOP", () => {
+  const slices = [6, 2, 4].map((z) =>
+    createMockParsed({ ipp: [0, 0, z], instanceNumber: "" }),
+  );
+  delete (slices[1].metadata as any).imageOrientationPatient;
+  assert.deepEqual(spatialSliceOrder(slices), [1, 2, 0]);
+});
+
+test("spatialSliceOrder handles empty and single-slice stacks", () => {
+  assert.deepEqual(spatialSliceOrder([]), []);
+  assert.deepEqual(spatialSliceOrder([createMockParsed({})]), [0]);
+});
+
+test("isIdentityOrder detects whether a permutation moves anything", () => {
+  assert.equal(isIdentityOrder([]), true);
+  assert.equal(isIdentityOrder([0, 1, 2]), true);
+  assert.equal(isIdentityOrder([1, 0, 2]), false);
 });

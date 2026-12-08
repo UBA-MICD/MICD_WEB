@@ -1,5 +1,9 @@
 import { ParsedDicom } from "../dicom/dicom-parser-util.js";
-import { getCanonicalFlip } from "../dicom/spatial-math.js";
+import {
+  getCanonicalFlip,
+  calculateSpatialDistance,
+} from "../dicom/spatial-math.js";
+import { spatialSliceOrder } from "../dicom/study-builder.js";
 import { dicomCache } from "./cache.js";
 import { $, showLoading, showError } from "../shared/dom.js";
 import { state, itemCount } from "./state.js";
@@ -749,19 +753,7 @@ export class View3DViewer {
           parsedSlices.push(parsed);
         }
 
-        // Sort slices by Z coordinate (imagePositionPatient[2]) or instanceNumber
-        parsedSlices.sort((a, b) => {
-          const posA = a.metadata.imagePositionPatient;
-          const posB = b.metadata.imagePositionPatient;
-          if (posA && posB && posA.length >= 3 && posB.length >= 3) {
-            return posA[2] - posB[2];
-          }
-          // Fallback if imagePositionPatient is absent
-          const instA = Number(a.metadata.instanceNumber) || 0;
-          const instB = Number(b.metadata.instanceNumber) || 0;
-          return instA - instB;
-        });
-
+        // buildVolume() orders the slices spatially itself.
         this.setVolume(this.buildVolume(parsedSlices));
       }
 
@@ -822,7 +814,13 @@ export class View3DViewer {
     }
   }
 
-  public buildVolume(slices: ParsedDicom[]): VoxelVolume {
+  /**
+   * Builds the voxel volume. Slices are put in spatial order here (IPP · N,
+   * see spatialSliceOrder) whatever order they arrive in, so a scrambled
+   * server listing can never stack them out of place.
+   */
+  public buildVolume(input: ParsedDicom[]): VoxelVolume {
+    const slices = spatialSliceOrder(input).map((i) => input[i]);
     const depth = slices.length;
     const refMeta = slices[0].metadata;
     const rows = refMeta.rows;
@@ -833,13 +831,18 @@ export class View3DViewer {
 
     let sliceSpacing =
       refMeta.spacingBetweenSlices || refMeta.sliceThickness || 1;
-    const ipp0 = slices[0].metadata.imagePositionPatient;
-    const ippN = slices[depth - 1].metadata.imagePositionPatient;
-    if (depth > 1 && ipp0 && ippN) {
-      const z0 = ipp0[2];
-      const zN = ippN[2];
-      const calcZ = Math.abs(zN - z0) / (depth - 1);
-      if (calcZ > 0) sliceSpacing = calcZ;
+    // Measured along the slice normal, so non-axial stacks get it right too.
+    const d0 = calculateSpatialDistance(
+      slices[0].metadata.imagePositionPatient,
+      refMeta.imageOrientationPatient,
+    );
+    const dN = calculateSpatialDistance(
+      slices[depth - 1].metadata.imagePositionPatient,
+      refMeta.imageOrientationPatient,
+    );
+    if (depth > 1 && d0 !== null && dN !== null) {
+      const calc = Math.abs(dN - d0) / (depth - 1);
+      if (calc > 0) sliceSpacing = calc;
     }
 
     const isSigned = refMeta.pixelRepresentation === 1;
@@ -2071,6 +2074,6 @@ export async function buildVolumeFromCache(): Promise<VoxelVolume | null> {
     slices.push(parsed);
   }
 
-  // Slices from dicomCache are already strictly sorted by 3D spatial projection (StudyBuilder)
+  // buildVolume() re-sorts spatially, so the cache order does not matter here.
   return view3DViewer.buildVolume(slices);
 }

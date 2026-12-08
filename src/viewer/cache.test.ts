@@ -161,3 +161,44 @@ test("DicomCache getOrFetch catches a rejected fetch and logs a warning instead 
     (globalThis as any).fetch = originalFetch;
   }
 });
+
+// ── reorder: re-keying after the slice list is permuted ─────────────────────
+
+function sliceWithInstance(n: string): ParsedDicom {
+  return {
+    ...mockParsedSlice,
+    metadata: { ...mockParsedSlice.metadata, instanceNumber: n },
+  };
+}
+
+test("DicomCache.reorder moves each entry to its new index", () => {
+  const cache = new DicomCache();
+  cache.set(0, sliceWithInstance("a"));
+  cache.set(1, sliceWithInstance("b"));
+  cache.set(2, sliceWithInstance("c"));
+
+  // New position k takes the entry that was at order[k].
+  assert.equal(cache.reorder([2, 0, 1]), true);
+
+  assert.equal(cache.get(0)!.metadata.instanceNumber, "c");
+  assert.equal(cache.get(1)!.metadata.instanceNumber, "a");
+  assert.equal(cache.get(2)!.metadata.instanceNumber, "b");
+});
+
+test("DicomCache.reorder keeps gaps for slices that were never cached", () => {
+  const cache = new DicomCache();
+  cache.set(0, sliceWithInstance("a"));
+  assert.equal(cache.reorder([1, 0]), true);
+  assert.equal(cache.get(0), undefined);
+  assert.equal(cache.get(1)!.metadata.instanceNumber, "a");
+});
+
+test("DicomCache.reorder refuses while a fetch is in flight", () => {
+  const cache = new DicomCache();
+  cache.set(0, sliceWithInstance("a"));
+  // A fetch for index 1 is still pending; it would land under a stale index.
+  (cache as any).pending.set(1, new Promise(() => {}));
+
+  assert.equal(cache.reorder([1, 0]), false);
+  assert.equal(cache.get(0)!.metadata.instanceNumber, "a");
+});

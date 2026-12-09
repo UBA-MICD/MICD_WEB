@@ -792,3 +792,82 @@ test("View3DViewer strictly binds texture cache to native WebGL context and inva
   assert.equal((viewer as any).textureContextId, null);
   assert.equal((viewer as any).isUploadingTexture, false);
 });
+
+// ── buildVolume: spatial order whatever the arrival order ────────────────────
+
+function volumeSlice(
+  ipp: [number, number, number],
+  iop: number[],
+  fill: number,
+): any {
+  return {
+    pixelData: new Uint16Array(4).fill(fill),
+    metadata: {
+      rows: 2,
+      columns: 2,
+      instanceNumber: "",
+      imagePositionPatient: ipp,
+      imageOrientationPatient: iop,
+      pixelSpacing: [0.9, 0.9],
+      sliceThickness: 5, // deliberately wrong: spacing must come from IPP
+      rescaleSlope: 1,
+      rescaleIntercept: 0,
+      windowCenter: 40,
+      windowWidth: 400,
+    },
+  };
+}
+
+test("View3DViewer.buildVolume stacks scrambled slices in spatial order", () => {
+  const viewer = new View3DViewer();
+  const axial = [1, 0, 0, 0, 1, 0];
+  // Arrival (upload) order z = 4, 0, 6, 2; each slice's pixels carry its z.
+  const vol = viewer.buildVolume(
+    [4, 0, 6, 2].map((z) => volumeSlice([0, 0, z], axial, z)),
+  );
+
+  const perSlice = Array.from({ length: vol.depth }, (_, k) => vol.data[k * 4]);
+  assert.deepEqual(perSlice, [0, 2, 4, 6]);
+  assert.equal(vol.sliceSpacing, 2);
+});
+
+test("View3DViewer.buildVolume measures spacing along the normal of a sagittal stack", () => {
+  const viewer = new View3DViewer();
+  const sagittal = [0, 1, 0, 0, 0, -1];
+  // Z is constant; slices are 1.5 mm apart along X.
+  const vol = viewer.buildVolume(
+    [3, 0, 1.5, 4.5].map((x) => volumeSlice([x, 0, 50], sagittal, x * 10)),
+  );
+
+  const perSlice = Array.from({ length: vol.depth }, (_, k) => vol.data[k * 4]);
+  // normal = R x C = [-1, 0, 0] → ascending distance is descending x
+  // (fill = x * 10).
+  assert.deepEqual(perSlice, [45, 30, 15, 0]);
+  assert.equal(vol.sliceSpacing, 1.5);
+});
+
+test("View3DViewer.buildVolume measures spacing with the reference IOP even if slice[0] lacks one", () => {
+  const viewer = new View3DViewer();
+  const axial = [1, 0, 0, 0, 1, 0];
+  // No IOP and the lowest position: it sorts to slot 0 after ordering.
+  const noIop = volumeSlice([0, 0, 0], axial, 0);
+  delete noIop.metadata.imageOrientationPatient;
+  const input = [
+    volumeSlice([0, 0, 6], axial, 6),
+    noIop,
+    volumeSlice([0, 0, 3], axial, 3),
+  ];
+  const vol = viewer.buildVolume(input);
+  // Spacing comes from IPP along the reference normal (3 mm), not the
+  // deliberately wrong sliceThickness of 5.
+  assert.equal(vol.sliceSpacing, 3);
+});
+
+test("View3DViewer.buildVolume does not reorder the caller's array", () => {
+  const viewer = new View3DViewer();
+  const axial = [1, 0, 0, 0, 1, 0];
+  const input = [4, 0, 2].map((z) => volumeSlice([0, 0, z], axial, z));
+  const before = [...input];
+  viewer.buildVolume(input);
+  assert.deepEqual(input, before);
+});

@@ -21,6 +21,12 @@ export function permuteInPlace<T>(arr: T[], order: readonly number[]): void {
   for (let k = 0; k < copy.length; k++) arr[k] = copy[k];
 }
 
+/** Log why the stack was left as is (no user-visible message), then return false. */
+function skip(reason: string): false {
+  console.debug(`[slice-order] not reordering: ${reason}`);
+  return false;
+}
+
 /**
  * Fetch every slice of the current series, then reorder the source list, the
  * cache and each viewport's index spatially. Every viewport keeps showing the
@@ -33,10 +39,12 @@ export async function ensureSpatialSliceOrder(
   if (count <= 1) return false;
 
   for (let i = 0; i < count; i++) {
-    if (!(await dicomCache.getOrFetch(i))) return false;
+    if (!(await dicomCache.getOrFetch(i))) {
+      return skip(`slice ${i} could not be fetched`);
+    }
   }
   // The study may have changed while slices were downloading.
-  if (itemCount() !== count) return false;
+  if (itemCount() !== count) return skip("study changed while fetching");
 
   // Re-read the cache only now, with no await until the permutation is applied:
   // a concurrent call may already have reordered it while we were fetching,
@@ -44,13 +52,15 @@ export async function ensureSpatialSliceOrder(
   const slices: ParsedDicom[] = [];
   for (let i = 0; i < count; i++) {
     const parsed = dicomCache.get(i);
-    if (!parsed) return false;
+    if (!parsed) return skip(`slice ${i} missing from cache`);
     slices.push(parsed);
   }
 
   const order = spatialSliceOrder(slices);
   if (isIdentityOrder(order)) return false;
-  if (!dicomCache.reorder(order)) return false;
+  if (!dicomCache.reorder(order)) {
+    return skip("cache refused to reorder (fetch pending or stale)");
+  }
 
   const source: unknown[] =
     state.source === "server" ? state.serverInstances : state.files;

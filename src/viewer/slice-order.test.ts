@@ -157,3 +157,44 @@ test("does nothing for a single image", async () => {
   loadServerStack([5]);
   assert.equal(await ensureSpatialSliceOrder([]), false);
 });
+
+test("returns false and leaves state untouched when a slice cannot be fetched", async () => {
+  const before = [...loadServerStack([4, 0, 6, 2])];
+  state.currentIndex = 2;
+  const realGet = dicomCache.getOrFetch;
+  const realDebug = console.debug;
+  const debug: string[] = [];
+  console.debug = (...a: unknown[]) => void debug.push(a.join(" "));
+  dicomCache.getOrFetch = async () => null;
+  try {
+    assert.equal(await ensureSpatialSliceOrder([]), false);
+  } finally {
+    dicomCache.getOrFetch = realGet;
+    console.debug = realDebug;
+  }
+  assert.deepEqual(state.serverInstances, before);
+  assert.equal(state.currentIndex, 2);
+  assert.equal(dicomCache.get(0)!.metadata.imagePositionPatient![2], 4);
+  assert.ok(debug.some((l) => l.includes("could not be fetched")));
+});
+
+test("returns false and leaves state untouched when the cache refuses to reorder", async () => {
+  const before = [...loadServerStack([4, 0, 6, 2])];
+  state.currentIndex = 2;
+  // A fetch in flight makes DicomCache.reorder refuse.
+  const pending = (dicomCache as any).pending as Map<number, Promise<unknown>>;
+  pending.set(99, new Promise(() => {}));
+  const realDebug = console.debug;
+  const debug: string[] = [];
+  console.debug = (...a: unknown[]) => void debug.push(a.join(" "));
+  try {
+    assert.equal(await ensureSpatialSliceOrder([]), false);
+  } finally {
+    pending.delete(99);
+    console.debug = realDebug;
+  }
+  assert.deepEqual(state.serverInstances, before);
+  assert.equal(state.currentIndex, 2);
+  assert.equal(dicomCache.get(0)!.metadata.imagePositionPatient![2], 4);
+  assert.ok(debug.some((l) => l.includes("refused")));
+});

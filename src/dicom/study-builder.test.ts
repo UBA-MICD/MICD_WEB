@@ -5,6 +5,7 @@ import {
   buildStudy,
   sortSlices,
   spatialSliceOrder,
+  referenceOrientation,
   isIdentityOrder,
 } from "./study-builder.js";
 import type { DicomMetadata, ParsedDicom } from "./dicom-parser-util.js";
@@ -285,13 +286,47 @@ test("spatialSliceOrder orders a sagittal stack along X, where Z is constant", (
   const sortedX = spatialSliceOrder(slices).map(
     (i) => slices[i].metadata.imagePositionPatient![0],
   );
-  const asc = [...xs].sort((a, b) => a - b);
-  const desc = [...asc].reverse();
-  assert.ok(
-    JSON.stringify(sortedX) === JSON.stringify(asc) ||
-      JSON.stringify(sortedX) === JSON.stringify(desc),
-    `expected monotonic X, got ${sortedX}`,
+  // normal = R x C = [-1, 0, 0] → distance = -x, so ascending distance is
+  // descending x.
+  assert.deepEqual(sortedX, [20, 10, 0, -10, -20]);
+});
+
+test("spatialSliceOrder ignores a coronal scout listed first (majority orientation)", () => {
+  const axial = [1, 0, 0, 0, 1, 0];
+  const coronal = [1, 0, 0, 0, 0, -1];
+  const scout = createMockParsed({
+    ipp: [0, 0, 0],
+    iop: coronal,
+    instanceNumber: "",
+  });
+  const zs = [30, 10, 40, 20];
+  const axials = zs.map((z) =>
+    createMockParsed({ ipp: [0, 0, z], iop: axial, instanceNumber: "" }),
   );
+  const slices = [scout, ...axials];
+  const sortedAxialZ = spatialSliceOrder(slices)
+    .filter((i) => i !== 0)
+    .map((i) => slices[i].metadata.imagePositionPatient![2]);
+  assert.deepEqual(sortedAxialZ, [10, 20, 30, 40]);
+});
+
+test("referenceOrientation picks the most common IOP, first seen on ties, null if none", () => {
+  const a = [1, 0, 0, 0, 1, 0];
+  const b = [1, 0, 0, 0, 0, -1];
+  const mk = (iop?: number[]) => {
+    const p = createMockParsed({ iop, instanceNumber: "" });
+    if (!iop) delete (p.metadata as any).imageOrientationPatient;
+    return p;
+  };
+  assert.deepEqual(referenceOrientation([mk(b), mk(a), mk(a)]), a);
+  assert.deepEqual(referenceOrientation([mk(b), mk(a)]), b);
+  // Values equal after rounding to 3 decimals belong to the same group.
+  assert.deepEqual(
+    referenceOrientation([mk(b), mk([1, 0, 0, 0, 1.0000001, 0]), mk(a)]),
+    [1, 0, 0, 0, 1.0000001, 0],
+  );
+  assert.equal(referenceOrientation([mk(undefined)]), null);
+  assert.equal(referenceOrientation([]), null);
 });
 
 test("spatialSliceOrder falls back to InstanceNumber without positions", () => {

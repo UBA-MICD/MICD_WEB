@@ -3,7 +3,7 @@ import {
   getCanonicalFlip,
   calculateSpatialDistance,
 } from "../dicom/spatial-math.js";
-import { spatialSliceOrder } from "../dicom/study-builder.js";
+import { referenceOrientation, spatialSliceOrder } from "../dicom/study-builder.js";
 import { dicomCache } from "./cache.js";
 import { $, showLoading, showError } from "../shared/dom.js";
 import { state, itemCount } from "./state.js";
@@ -831,14 +831,16 @@ export class View3DViewer {
 
     let sliceSpacing =
       refMeta.spacingBetweenSlices || refMeta.sliceThickness || 1;
-    // Measured along the slice normal, so non-axial stacks get it right too.
+    // Measured along the same normal that ordered the slices (not slice[0]'s
+    // own IOP, which may be missing or a scout's), so non-axial stacks work too.
+    const refIop = referenceOrientation(input) ?? undefined;
     const d0 = calculateSpatialDistance(
       slices[0].metadata.imagePositionPatient,
-      refMeta.imageOrientationPatient,
+      refIop,
     );
     const dN = calculateSpatialDistance(
       slices[depth - 1].metadata.imagePositionPatient,
-      refMeta.imageOrientationPatient,
+      refIop,
     );
     if (depth > 1 && d0 !== null && dN !== null) {
       const calc = Math.abs(dN - d0) / (depth - 1);

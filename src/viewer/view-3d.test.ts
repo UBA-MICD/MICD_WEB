@@ -840,13 +840,27 @@ test("View3DViewer.buildVolume measures spacing along the normal of a sagittal s
   );
 
   const perSlice = Array.from({ length: vol.depth }, (_, k) => vol.data[k * 4]);
-  const asc = [0, 15, 30, 45];
-  assert.ok(
-    JSON.stringify(perSlice) === JSON.stringify(asc) ||
-      JSON.stringify(perSlice) === JSON.stringify([...asc].reverse()),
-    `expected monotonic slices, got ${perSlice}`,
-  );
+  // normal = R x C = [-1, 0, 0] → ascending distance is descending x
+  // (fill = x * 10).
+  assert.deepEqual(perSlice, [45, 30, 15, 0]);
   assert.equal(vol.sliceSpacing, 1.5);
+});
+
+test("View3DViewer.buildVolume measures spacing with the reference IOP even if slice[0] lacks one", () => {
+  const viewer = new View3DViewer();
+  const axial = [1, 0, 0, 0, 1, 0];
+  // No IOP and the lowest position: it sorts to slot 0 after ordering.
+  const noIop = volumeSlice([0, 0, 0], axial, 0);
+  delete noIop.metadata.imageOrientationPatient;
+  const input = [
+    volumeSlice([0, 0, 6], axial, 6),
+    noIop,
+    volumeSlice([0, 0, 3], axial, 3),
+  ];
+  const vol = viewer.buildVolume(input);
+  // Spacing comes from IPP along the reference normal (3 mm), not the
+  // deliberately wrong sliceThickness of 5.
+  assert.equal(vol.sliceSpacing, 3);
 });
 
 test("View3DViewer.buildVolume does not reorder the caller's array", () => {

@@ -26,6 +26,7 @@ import {
 } from "./loading.ts";
 import { state } from "./state.ts";
 import { dicomCache } from "./cache.ts";
+import { mprEngine } from "./mpr-engine.ts";
 import { getViewportManager } from "./viewport-registry.ts";
 import { adoptSession, logout, type AuthUser } from "../auth/auth.ts";
 
@@ -558,4 +559,103 @@ test("sortFilesByInstanceNumber falls back to alphanumeric sort when StudyBuilde
   assert.equal(sorted[0].name, "img_001.dcm");
   assert.equal(sorted[1].name, "img_002.dcm");
   assert.equal(sorted[2].name, "img_003.dcm");
+});
+
+// ── Server study listed out of spatial order (MPR streaks regression) ────────
+
+/**
+ * Fake parser for server slices: byte 0 of each served file is its z, which
+ * becomes ImagePositionPatient and fills its 2×2 pixels. No InstanceNumber,
+ * like rows stored while the backend failed to persist it.
+ */
+function zEncodedDicomParser() {
+  return {
+    parseDicom(byteArray: Uint8Array) {
+      const z = byteArray[0];
+      const strings: Record<string, string> = {
+        x00280004: "MONOCHROME2",
+        x00080060: "MR",
+        x0020000e: "1.2.series",
+        x00200032: `0\\0\\${z}`,
+        x00200037: "1\\0\\0\\0\\1\\0",
+      };
+      const uints: Record<string, number> = {
+        x00280010: 2,
+        x00280011: 2,
+        x00280100: 16,
+        x00280101: 12,
+        x00280102: 11,
+        x00280103: 0,
+        x00280002: 1,
+      };
+      return {
+        elements: { x7fe00010: { dataOffset: 8, length: 8 } },
+        byteArray,
+        string: (tag: string) => strings[tag],
+        uint16: (tag: string) => uints[tag],
+        floatString: () => undefined,
+      };
+    },
+  };
+}
+
+test("a server study listed out of order is stacked spatially for MPR", async () => {
+  await adoptSession("fake-token", "fake-refresh", testUser);
+  // Upload order as the API returns it: z = 4, 0, 6, 2.
+  const listed = [4, 0, 6, 2];
+  (globalThis as any).fetch = async (url: string) => {
+    const m = url.match(/instances\/inst-z(\d+)\/file/);
+    if (m) {
+      const z = Number(m[1]);
+      const bytes = new Uint8Array(16);
+      bytes[0] = z;
+      new Uint16Array(bytes.buffer, 8, 4).fill(z);
+      return new Response(bytes.buffer, { status: 200 });
+    }
+    if (url.includes("/instances")) {
+      return new Response(
+        JSON.stringify({
+          instances: listed.map((z) => ({
+            instanceId: `inst-z${z}`,
+            instanceNumber: null,
+          })),
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  };
+
+  const previous = (globalThis as any).dicomParser;
+  (globalThis as any).dicomParser = zEncodedDicomParser();
+  try {
+    await loadStudyFromServer("study-1");
+    // The first listed slice (z = 4) is on screen before the volume loads.
+    assert.equal(state.serverInstances[state.currentIndex], "inst-z4");
+
+    assert.equal(await loadVolumeIntoEngines(), true);
+  } finally {
+    (globalThis as any).dicomParser = previous;
+  }
+
+  // The axial stack is now in spatial order…
+  assert.deepEqual(state.serverInstances, [
+    "inst-z0",
+    "inst-z2",
+    "inst-z4",
+    "inst-z6",
+  ]);
+  // …still showing the same image, now at its spatial index…
+  assert.equal(state.serverInstances[state.currentIndex], "inst-z4");
+  assert.equal(state.currentIndex, 2);
+  // …and the cache index i holds the image listed at serverInstances[i].
+  for (let i = 0; i < 4; i++) {
+    assert.equal(dicomCache.get(i)!.metadata.imagePositionPatient![2], 2 * i);
+  }
+  // The MPR volume stacks the same order: slice k carries z = 2k, so the
+  // coronal/sagittal cuts are contiguous instead of streaked.
+  const vol = mprEngine.volume!.data;
+  const perSlice = Array.from({ length: vol.depth }, (_, k) => vol.data[k * 4]);
+  assert.deepEqual(perSlice, [0, 2, 4, 6]);
+  assert.equal(vol.sliceSpacing, 2);
 });
